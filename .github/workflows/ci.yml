@@ -8,10 +8,15 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+# NOTE: actions are pinned by major-version tag, not full commit SHA.
+# Pinning to SHAs is stronger; do it when the current SHAs can be
+# verified against the actions' repositories (not guessed offline).
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
@@ -27,6 +32,7 @@ jobs:
         run: python benchmark/run_benchmark.py
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,3 +44,63 @@ jobs:
         working-directory: frontend
       - run: npm run build
         working-directory: frontend
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # -q validates without printing the resolved config (which would
+      # echo interpolated environment values into the log).
+      - run: docker compose config -q
+      - run: docker compose up --build -d
+      - name: Smoke test through the frontend proxy
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:5173
+          # Wait for the stack: health through the /api proxy.
+          ok=""
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 5 "$base/api/health" > /dev/null; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then echo "backend never became healthy via proxy"; exit 1; fi
+          # The SPA shell itself is served (not just the API).
+          index=$(curl -fsS --max-time 10 "$base/")
+          case "$index" in
+            *'<div id="root">'*) ;;
+            *) echo "GET / did not contain the root div"; echo "$index"; exit 1 ;;
+          esac
+          # A missing hashed asset is a 404, not SPA HTML with a 200.
+          code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$base/assets/does-not-exist-12345678.js")
+          if [ "$code" != "404" ]; then echo "missing asset returned $code, want 404"; exit 1; fi
+          # Agents list through the proxy (empty before seeding).
+          curl -fsS --max-time 10 "$base/api/agents" > /tmp/agents-before.json
+          python3 -c "import json,sys; d=json.load(open('/tmp/agents-before.json')); rows=d if isinstance(d,list) else d.get('agents',d.get('items',[])); assert isinstance(rows,list), d"
+          # Seed via the proxy; mutations need the CSRF header.
+          curl -fsS --max-time 30 -X POST -H 'X-Requested-With: fetch' \
+            -H 'Content-Type: application/json' -d '{}' "$base/api/samples/seed"
+          echo
+          # Seeding actually landed: agents and claims are now non-empty.
+          curl -fsS --max-time 10 "$base/api/agents" > /tmp/agents-after.json
+          curl -fsS --max-time 10 "$base/api/claims" > /tmp/claims-after.json
+          python3 - <<'PY'
+          import json
+          def rows(path, *keys):
+              d = json.load(open(path))
+              if isinstance(d, list):
+                  return d
+              for k in (*keys, 'items', 'results', 'data'):
+                  if isinstance(d.get(k), list):
+                      return d[k]
+              raise AssertionError(f'no list in {path}: {d!r}')
+          agents = rows('/tmp/agents-after.json', 'agents')
+          claims = rows('/tmp/claims-after.json', 'claims')
+          print(f'seeded agents={len(agents)} claims={len(claims)}')
+          assert len(agents) >= 1, 'seed created no agents'
+          assert len(claims) >= 1, 'seed created no claims'
+          PY
+      - name: Compose logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - if: always()
+        run: docker compose down -v
