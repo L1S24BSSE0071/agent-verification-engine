@@ -130,7 +130,7 @@ export default function SettingsCard({ onDataChanged }) {
         browser&apos;s local storage and sent as the <span className="mono">X-API-Key</span> header.
         {keySaved ? ' A key is currently saved.' : ' No key is currently saved.'}
       </p>
-      <form onSubmit={saveKey} className="btn-row" aria-label="API key settings">
+      <form onSubmit={saveKey} className="btn-row api-key-form" aria-label="API key settings">
         <div className="field" style={{ flex: '1 1 260px', marginBottom: 0 }}>
           <label htmlFor="ave-api-key-input">API key</label>
           <input id="ave-api-key-input" type="password" value={keyInput}

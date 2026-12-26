@@ -91,7 +91,7 @@ export default function Benchmark() {
   }
 
   const results = normaliseResults(data);
-  const hasResults = results && (results.rows.length > 0 || results.total);
+  const hasResults = Boolean(results && (results.rows.length > 0 || results.total));
 
   return (
     <>

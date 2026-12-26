@@ -194,7 +194,8 @@ main a:not(.btn):not(.stat-card-link):hover { text-decoration-thickness: 2px; }
 .card > h2:first-child, .card > h3:first-child { margin-top: 0; }
 .grid { display: grid; gap: 1.25rem; }
 .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.grid-main-side { grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); align-items: start; }
+.grid-main-side { grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); align-items: stretch; margin-bottom: 1.25rem; }
+.grid-main-side > .card { height: 100%; margin-bottom: 0; }
 @media (max-width: 1080px) { .grid-main-side { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .grid-2 { grid-template-columns: 1fr; }
@@ -505,3 +506,7 @@ main:focus, h1:focus { outline: none; }
   a.stat-card-link:hover { transform: none; }
   .btn:active { transform: none; }
 }
+
+/* API key row: label sits above input; buttons align with the input itself */
+.api-key-form { align-items: flex-end; }
+.api-key-form .btn { min-height: 2.65rem; }
