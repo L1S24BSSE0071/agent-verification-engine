@@ -70,15 +70,40 @@ def verify_network_change(
         return {"missing": True, "error": "network module (app.network) is not available"}
     try:
         # A CLI change may arrive as {cli: "..."} or a bare string change.
+        # Mixed changes apply BOTH parts, in this defined order:
+        # structured keys / ops first, CLI last (the same order
+        # app.network documents for its own cli handling). CLI is never
+        # silently ignored because other keys are present.
         if isinstance(change, str):
             parsed = parse_cli(change)
             if parsed is None:
                 return {"error": "could not parse CLI change (parse_cli unavailable)"}
             change = parsed
-        elif isinstance(change, dict) and change.get("cli") and len(change) == 1:
-            parsed = parse_cli(str(change["cli"]))
-            if parsed is not None:
-                change = parsed
+        elif isinstance(change, dict) and change.get("cli"):
+            if not isinstance(change["cli"], str):
+                return {"error": "cli change must be a string; "
+                                 "mixed change not evaluated"}
+            if len(change) == 1:
+                parsed = parse_cli(change["cli"])
+                if parsed is not None:
+                    change = parsed
+            elif isinstance(change.get("ops"), list):
+                # app.network treats ops as authoritative and would
+                # ignore a sibling cli key, so merge the CLI ops after
+                # the structured ops explicitly.
+                parsed = parse_cli(change["cli"])
+                if parsed is None:
+                    return {"error": "could not parse CLI part of mixed "
+                                     "change (parse_cli unavailable)"}
+                change = dict(change)
+                change["ops"] = list(change["ops"]) + list(
+                    parsed.get("ops") or [])
+                change["unparsed"] = list(change.get("unparsed") or []) \
+                    + list(parsed.get("unparsed") or [])
+                del change["cli"]
+            # else: structured keys + cli -- passed through unchanged;
+            # app.network._apply_change applies structured keys first
+            # and the cli snippet last, in line order.
         result = mod.verify_network_change(topology or {}, change or {}, policies or [])
         if not isinstance(result, dict):
             return {"error": f"network module returned {type(result).__name__}, expected dict"}

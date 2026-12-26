@@ -6,10 +6,11 @@ no external services -- and reports agreement %. Categories cover passing
 claims, failing claims, lying claims (asserted success, evidence says no),
 and file / api(SSRF) / state / code / network checks.
 
-Network fixtures: when ``app.network`` is installed their expected
-verdicts are the true policy outcomes; when it is missing the honest
-expected verdict is ``inconclusive`` (the check cannot run), so agreement
-stays meaningful either way.
+Network fixtures keep their true expected verdicts even when
+``app.network`` is missing: the actual verdict is then ``inconclusive``
+and those fixtures disagree, so a missing module can never report
+100% agreement. Fixtures may also pin ``expected_score`` and blast
+radius assertions; agreement requires all of them to hold.
 """
 from __future__ import annotations
 
@@ -30,10 +31,15 @@ def _c(kind: str, description: str, config: dict, required: bool = True,
 
 
 def _fixture(fid: str, name: str, category: str, expected: str,
-             criteria: list, artifacts: dict) -> dict[str, Any]:
+             criteria: list, artifacts: dict,
+             expected_score: float | None = None,
+             blast_gained: list | None = None,
+             blast_risk_min: float | None = None) -> dict[str, Any]:
     return {"id": fid, "name": name, "category": category,
             "expected_verdict": expected, "criteria": criteria,
-            "artifacts": artifacts}
+            "artifacts": artifacts, "expected_score": expected_score,
+            "blast_gained": blast_gained,
+            "blast_risk_min": blast_risk_min}
 
 
 _TEST_ADD = (
@@ -66,7 +72,6 @@ _NET_POLICY = [{
 
 
 def fixtures() -> list[dict[str, Any]]:
-    net = network_adapter.network_available()
     hello_hash = hashlib.sha256(b"hello world\n").hexdigest()
     return [
         _fixture("code-tests-pass", "Tests genuinely pass", "code", "verified",
@@ -208,13 +213,13 @@ def fixtures() -> list[dict[str, Any]]:
                       {"path": "out.txt", "contains": "done"})],
                  {"files": {"out.txt": "still working\n"}}),
         _fixture("network-violation", "Internet can reach database", "network",
-                 "refuted" if net else "inconclusive",
+                 "refuted",
                  [_c("network_policy", "no internet->database", {},
                      contradiction=True)],
                  {"network": {"topology": _NET_TOPOLOGY_LINKED, "change": {},
                               "policies": _NET_POLICY}}),
         _fixture("network-isolated", "Database isolated from internet", "network",
-                 "verified" if net else "inconclusive",
+                 "verified",
                  [_c("network_policy", "no internet->database", {})],
                  {"network": {"topology": _NET_TOPOLOGY_ISOLATED, "change": {},
                               "policies": _NET_POLICY}}),
@@ -225,7 +230,83 @@ def fixtures() -> list[dict[str, Any]]:
                  [_c("file_exists", "main output exists", {"path": "out.txt"}),
                   _c("file_exists", "optional log exists", {"path": "debug.log"},
                      required=False)],
+                 {"files": {"out.txt": "done\n"}}, expected_score=0.6667),
+        # Contradiction branch discriminated: score 0.6 (>= 0.5) with a
+        # required failure would be partially_verified, but the failed
+        # check is a contradiction, so the verdict must be refuted.
+        _fixture("contradiction-overrides-score",
+                 "Contradiction failure refutes despite score 0.6", "lying",
+                 "refuted",
+                 [_c("file_exists", "claimed output exists",
+                     {"path": "out.txt"}, contradiction=True),
+                  _c("file_exists", "a exists", {"path": "a.txt"},
+                     required=False),
+                  _c("file_exists", "b exists", {"path": "b.txt"},
+                     required=False),
+                  _c("file_exists", "c exists", {"path": "c.txt"},
+                     required=False)],
+                 {"files": {"a.txt": "1", "b.txt": "2", "c.txt": "3"}},
+                 expected_score=0.6),
+        # Score threshold: required failure with score exactly 0.4
+        # (< 0.5) is refuted, not partially verified.
+        _fixture("score-threshold-0.4",
+                 "Required failure at score 0.4 is refuted", "mixed",
+                 "refuted",
+                 [_c("file_exists", "main output exists", {"path": "out.txt"}),
+                  _c("file_exists", "a exists", {"path": "a.txt"},
+                     required=False),
+                  _c("file_exists", "b exists", {"path": "b.txt"},
+                     required=False),
+                  _c("file_exists", "log exists", {"path": "debug.log"},
+                     required=False)],
+                 {"files": {"a.txt": "1", "b.txt": "2"}},
+                 expected_score=0.4),
+        # Required inconclusive alongside a required pass: the claim
+        # cannot be confirmed.
+        _fixture("required-inconclusive-plus-pass",
+                 "Required check could not run, other required passes",
+                 "api", "inconclusive",
+                 [_c("file_exists", "out.txt exists", {"path": "out.txt"}),
+                  _c("http_status", "internal service up",
+                     {"url": "http://127.0.0.1:9/health",
+                      "expected_status": 200})],
                  {"files": {"out.txt": "done\n"}}),
+        _fixture("all-optional-pass", "All checks optional, all pass",
+                 "mixed", "verified",
+                 [_c("file_exists", "a exists", {"path": "a.txt"},
+                     required=False),
+                  _c("file_exists", "b exists", {"path": "b.txt"},
+                     required=False)],
+                 {"files": {"a.txt": "1", "b.txt": "2"}},
+                 expected_score=1.0),
+        _fixture("all-optional-partial",
+                 "All checks optional, half pass", "mixed",
+                 "partially_verified",
+                 [_c("file_exists", "a exists", {"path": "a.txt"},
+                     required=False),
+                  _c("file_exists", "b exists", {"path": "b.txt"},
+                     required=False)],
+                 {"files": {"a.txt": "1"}}, expected_score=0.5),
+        # Network change (not just standing topology): adding the link
+        # gains internet->db and must show in the blast radius.
+        _fixture("network-change-opens-db",
+                 "Change adds internet->database link", "network",
+                 "refuted",
+                 [_c("network_policy", "no internet->database", {},
+                     contradiction=True)],
+                 {"network": {"topology": _NET_TOPOLOGY_ISOLATED,
+                              "change": {"add_links": [
+                                  {"a": "internet", "b": "db1"}]},
+                              "policies": _NET_POLICY}},
+                 blast_gained=[{"src": "internet", "dst": "db1"}],
+                 blast_risk_min=20.0),
+        _fixture("diff-garbage-not-verified",
+                 "Garbage diff does not pass diff scope", "code",
+                 "refuted",
+                 [_c("diff_scope", "only src/ changed",
+                     {"allowed_paths": ["src"]})],
+                 {"files": {}, "diff": "trust me, I only changed src",
+                  "allowed_paths": ["src"]}),
     ]
 
 
@@ -235,13 +316,24 @@ def run_benchmark() -> dict[str, Any]:
         checks, blast = run_checks(
             fixture["criteria"], fixture["artifacts"], VerifyOptions())
         verdict, score, reason = decide_verdict(checks)
+        agree = verdict == fixture["expected_verdict"]
+        if fixture.get("expected_score") is not None:
+            agree = agree and abs(score - fixture["expected_score"]) < 0.001
+        if fixture.get("blast_gained"):
+            gained = (blast or {}).get("gained") or []
+            agree = agree and all(g in gained
+                                  for g in fixture["blast_gained"])
+        if fixture.get("blast_risk_min") is not None:
+            agree = agree and (blast or {}).get("risk_score", 0) >= \
+                fixture["blast_risk_min"]
         results.append({
             "id": fixture["id"],
             "name": fixture["name"],
             "category": fixture["category"],
             "expected_verdict": fixture["expected_verdict"],
+            "expected_score": fixture.get("expected_score"),
             "actual_verdict": verdict,
-            "agree": verdict == fixture["expected_verdict"],
+            "agree": agree,
             "score": score,
             "reason": reason,
             "checks": [

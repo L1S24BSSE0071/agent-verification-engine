@@ -86,7 +86,8 @@ def test_docker_requested_but_unavailable_note(client, monkeypatch):
     monkeypatch.setattr(sandbox, "_docker_cache", False)
     v = run_claim(client, [crit("command_exit", {"command": "python -c \"pass\""})],
                   {"files": {}}, use_docker=True)
-    assert v["verdict"] == "verified"
+    # No silent downgrade to local execution: infra failure is inconclusive.
+    assert v["verdict"] == "inconclusive"
     assert "Docker requested but not available" in v["checks"][0]["evidence"]
 
 

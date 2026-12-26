@@ -4,21 +4,76 @@ services:
     image: ave-backend:latest
     ports:
       - "127.0.0.1:8000:8000"
+    # .env is optional; values below interpolate from the shell/.env
+    # with working defaults, so `docker compose up` works with no .env
+    # and honours one when present.
+    env_file:
+      - path: .env
+        required: false
     environment:
       - DATABASE_URL=${DATABASE_URL:-sqlite:////data/ave.db}
+      - AVE_WORKERS=${AVE_WORKERS:-4}
+      - AVE_API_KEY=${AVE_API_KEY:-}
+      - AVE_DOCKER_IMAGE=${AVE_DOCKER_IMAGE:-python:3.12-slim}
+      # The frontend proxy uses changeOrigin, so proxied requests reach
+      # the backend with Host: backend:8000. The backend's DNS-rebinding
+      # guard only allows localhost/loopback plus AVE_ALLOWED_HOSTS, so
+      # "backend" must be listed or every /api call 403s. If you set
+      # AVE_ALLOWED_HOSTS yourself, keep "backend" in the list.
+      - AVE_ALLOWED_HOSTS=${AVE_ALLOWED_HOSTS:-backend}
     volumes:
       - ave-data:/data
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 6
+    # Hardening: read-only rootfs (sandbox workspaces live in the
+    # /tmp tmpfs, state in the /data volume), all caps dropped except
+    # the three the entrypoint needs to repair /data ownership and
+    # drop to the ave user. Healthcheck is defined once, in the
+    # backend Dockerfile (with start_period); Compose inherits it.
+    restart: unless-stopped
+    # init reaps sandbox grandchildren; stop grace must exceed
+    # uvicorn's --timeout-graceful-shutdown (25s) so in-flight
+    # verifications can finish before SIGKILL.
+    init: true
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    read_only: true
+    tmpfs:
+      # exec: sandbox test commands may run binaries from the workspace
+      - /tmp:exec,size=512m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
+    security_opt: ["no-new-privileges:true"]
+    # Resource bounds: sandbox commands run inside this container, so a
+    # fork bomb / memory hog in a check must not take the host with it.
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: "2.0"
   frontend:
     build: ./frontend
     ports:
       - "127.0.0.1:5173:5173"
     environment:
-      - VITE_API_BASE=http://localhost:8000
+      - VITE_API_PROXY_TARGET=http://backend:8000
+      # server.mjs defaults to loopback; in the container it must bind
+      # all interfaces for the published (loopback-bound) port to work.
+      - HOST=0.0.0.0
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: "0.5"
+    init: true
+    stop_grace_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
     depends_on:
       backend:
         condition: service_healthy

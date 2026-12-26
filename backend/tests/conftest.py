@@ -13,7 +13,7 @@ from app.main import create_app  # noqa: E402
 @pytest.fixture()
 def client(tmp_path):
     app = create_app(f"sqlite:///{tmp_path / 'test.db'}", workers=2)
-    with TestClient(app) as c:
+    with TestClient(app, headers={"X-Requested-With": "fetch"}) as c:
         yield c
     app.state.executor.shutdown(wait=True)
 
@@ -47,7 +47,7 @@ def wait_verification(client, verification_id, timeout=30):
         resp = client.get(f"/verifications/{verification_id}")
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        if data["status"] in ("completed", "failed"):
+        if data["status"] in ("completed", "failed", "cancelled"):
             return data
         time.sleep(0.05)
     raise AssertionError(f"verification {verification_id} did not finish")

@@ -4,6 +4,7 @@ claim title), so the "Seed samples" button can be clicked safely twice.
 """
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from sqlalchemy import select
@@ -181,7 +182,16 @@ def sample_definitions() -> list[dict[str, Any]]:
     ]
 
 
+_seed_lock = threading.Lock()
+
+
 def seed_samples(session: Session) -> dict[str, Any]:
+    # Serialised so concurrent seed clicks cannot duplicate agents/claims.
+    with _seed_lock:
+        return _seed_samples_locked(session)
+
+
+def _seed_samples_locked(session: Session) -> dict[str, Any]:
     created_agents = 0
     created_claims = 0
     agent_ids: list[str] = []

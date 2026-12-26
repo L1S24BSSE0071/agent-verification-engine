@@ -1,4 +1,5 @@
-import { titleCase } from '../lib.js';
+import { useState } from 'react';
+import { asRecord, asRecordArray, titleCase, truncateText } from '../lib.js';
 
 // Blast-radius visualisation for network claims.
 //
@@ -54,28 +55,59 @@ function flowKey(flow) {
   return `${flow?.src}→${flow?.dst}`;
 }
 
+const FLOW_PAGE = 50;
+
 function FlowList({ title, flows, emptyText }) {
+  const [shown, setShown] = useState(FLOW_PAGE);
+  const visible = flows.slice(0, shown);
   return (
     <div>
-      <h4>{title} ({flows.length})</h4>
+      <h3>{title} ({flows.length})</h3>
       {flows.length === 0 ? (
         <p className="muted small">{emptyText}</p>
       ) : (
-        <ul className="flow-list">
-          {flows.map((f, i) => (
-            <li key={`${flowKey(f)}-${i}`}>
-              {String(f.src)} <span className="flow-arrow" aria-hidden="true">→</span> {String(f.dst)}
-              {f.port ? <span className="muted"> :{f.port}</span> : null}
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="flow-list" tabIndex={0} role="region"
+            aria-label={`${title} list (scrollable)`}>
+            {visible.map((f, i) => (
+              <li key={`${flowKey(f)}-${i}`}>
+                <bdi>{String(f.src ?? '?')}</bdi> <span className="flow-arrow" aria-hidden="true">→</span> <bdi>{String(f.dst ?? '?')}</bdi>
+                {f.port ? <span className="muted"> :{String(f.port)}</span> : null}
+              </li>
+            ))}
+          </ul>
+          {flows.length > shown && (
+            <button type="button" className="btn btn-small btn-ghost"
+              aria-label={`Show more ${title.toLowerCase()} (${shown} of ${flows.length} shown)`}
+              onClick={() => setShown((n) => n + FLOW_PAGE)}>
+              Show more ({shown} of {flows.length})
+            </button>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 export function RiskGauge({ score }) {
-  const value = Math.max(0, Math.min(100, Number(score) || 0));
+  // A missing/unparseable score is unknown, not zero: rendering it as
+  // "0 — No added risk" would invent a reassuring verdict.
+  if (score === null || score === undefined || score === ''
+    || !Number.isFinite(Number(score))) {
+    return (
+      <div className="risk-gauge">
+        <div>
+          <h3 style={{ marginBottom: '0.25rem' }}>Risk score not reported</h3>
+          <p className="muted small" style={{ maxWidth: '42ch' }}>
+            The backend did not report a blast-radius risk score for this run.
+            That is missing data, not evidence of no added risk — judge from the
+            gained/lost flows below.
+          </p>
+        </div>
+      </div>
+    );
+  }
+  const value = Math.max(0, Math.min(100, Number(score)));
   const r = 70;
   const arc = Math.PI * r; // semicircle
   const color = value >= 70 ? 'var(--verdict-refuted)'
@@ -93,7 +125,7 @@ export function RiskGauge({ score }) {
         <text x="90" y="102" textAnchor="middle" className="gauge-caption">risk / 100</text>
       </svg>
       <div>
-        <h4 style={{ marginBottom: '0.25rem' }}>{label}</h4>
+        <h3 style={{ marginBottom: '0.25rem' }}>{label}</h3>
         <p className="muted small" style={{ maxWidth: '42ch' }}>
           Weighted by newly gained flows into database, management and internal zones
           from the internet or DMZ, and by required flows that were lost.
@@ -104,12 +136,18 @@ export function RiskGauge({ score }) {
 }
 
 export default function BlastRadius({ blastRadius, topology }) {
-  if (!blastRadius) return null;
-  const gained = Array.isArray(blastRadius.gained) ? blastRadius.gained : [];
-  const lost = Array.isArray(blastRadius.lost) ? blastRadius.lost : [];
-  const affected = new Set((blastRadius.affected_nodes || []).map(String));
-  const nodes = Array.isArray(topology?.nodes) ? topology.nodes : [];
-  const links = Array.isArray(topology?.links) ? topology.links : [];
+  const blast = asRecord(blastRadius);
+  if (!blast) return null;
+  const gained = asRecordArray(blast.gained);
+  const lost = asRecordArray(blast.lost);
+  const affected = new Set(
+    (Array.isArray(blast.affected_nodes) ? blast.affected_nodes : [])
+      .filter((n) => n !== null && n !== undefined && typeof n !== 'object')
+      .map(String));
+  const topo = asRecord(topology);
+  const nodes = asRecordArray(topo?.nodes)
+    .filter((n) => n.id !== undefined && n.id !== null).slice(0, 200);
+  const links = asRecordArray(topo?.links).slice(0, 1000);
   const placed = nodes.length ? layoutNodes(nodes) : [];
   const byId = new Map(placed.map((n) => [String(n.id), n]));
   const gainedPairs = new Set(gained.map((f) => `${f.src}|${f.dst}`));
@@ -118,27 +156,28 @@ export default function BlastRadius({ blastRadius, topology }) {
   return (
     <section className="card" aria-labelledby="blast-h">
       <h2 id="blast-h">Blast radius</h2>
-      {blastRadius.summary && <p>{blastRadius.summary}</p>}
-      <RiskGauge score={blastRadius.risk_score} />
+      {typeof blast.summary === 'string' && blast.summary && <p>{truncateText(blast.summary, 2000)}</p>}
+      <RiskGauge score={blast.risk_score} />
 
       {placed.length > 0 ? (
         <>
-          <div className="topology-wrap" style={{ marginTop: '1rem' }}>
+          <div className="topology-wrap" style={{ marginTop: '1rem' }} tabIndex={0}
+            role="region" aria-label="Network topology diagram (scrollable)">
             <svg className="topology-svg" viewBox="0 0 920 520" role="img"
-              aria-label={`Network topology with ${placed.length} nodes. ${gained.length} flows gained, ${lost.length} flows lost.`}>
+              aria-label={`Network topology with ${placed.length} nodes (${placed.map((n) => `${n.label || n.id}${n.zone ? `, ${n.zone} zone` : ''}${affected.has(String(n.id)) ? ', affected' : ''}`).join('; ')}). ${gained.length} flows gained, ${lost.length} flows lost.`}>
               {links.map((link, i) => {
                 const a = byId.get(String(link.a));
                 const b = byId.get(String(link.b));
                 if (!a || !b) return null;
                 return <line key={`link-${i}`} className="topo-link" x1={a.px} y1={a.py} x2={b.px} y2={b.py} />;
               })}
-              {lost.map((f, i) => {
+              {lost.slice(0, 500).map((f, i) => {
                 const a = byId.get(String(f.src));
                 const b = byId.get(String(f.dst));
                 if (!a || !b) return null;
                 return <line key={`lost-${i}`} className="topo-lost" x1={a.px} y1={a.py} x2={b.px} y2={b.py} />;
               })}
-              {gained.map((f, i) => {
+              {gained.slice(0, 500).map((f, i) => {
                 const a = byId.get(String(f.src));
                 const b = byId.get(String(f.dst));
                 if (!a || !b) return null;
@@ -147,7 +186,7 @@ export default function BlastRadius({ blastRadius, topology }) {
               {placed.map((node) => (
                 <g key={node.id} className="topo-node">
                   <circle cx={node.px} cy={node.py} r="17" fill={nodeColor(node, affected)} />
-                  <text x={node.px} y={node.py + 34} textAnchor="middle">{node.label || node.id}</text>
+                  <text x={node.px} y={node.py + 34} textAnchor="middle">{String(node.label || node.id)}</text>
                   <text x={node.px} y={node.py + 49} textAnchor="middle" className="topo-sub">
                     {[node.type, node.zone].filter(Boolean).map(titleCase).join(' · ')}
                   </text>
@@ -155,11 +194,26 @@ export default function BlastRadius({ blastRadius, topology }) {
               ))}
             </svg>
           </div>
-          <div className="topo-legend" aria-hidden="true">
-            <span><span className="swatch" /> existing link</span>
-            <span><span className="swatch swatch-gained" /> gained flow ({gained.length})</span>
-            <span><span className="swatch swatch-lost" /> lost flow ({lost.length})</span>
+          <div className="topo-legend">
+            <span><span className="swatch" aria-hidden="true" /> existing link</span>
+            <span><span className="swatch swatch-gained" aria-hidden="true" /> gained flow ({gained.length})</span>
+            <span><span className="swatch swatch-lost" aria-hidden="true" /> lost flow ({lost.length})</span>
             <span>red node = affected</span>
+          </div>
+          {/* Text alternative for the SVG: the node inventory a sighted
+              user reads off the diagram (name, type, zone, affected). */}
+          <div className="visually-hidden">
+            <p>Topology nodes:</p>
+            <ul>
+              {placed.map((node) => (
+                <li key={node.id}>
+                  {String(node.label || node.id)}
+                  {node.type ? `, ${titleCase(node.type)}` : ''}
+                  {node.zone ? `, ${node.zone} zone` : ''}
+                  {affected.has(String(node.id)) ? ', affected' : ''}
+                </li>
+              ))}
+            </ul>
           </div>
           {(gained.some((f) => !byId.has(String(f.src)) || !byId.has(String(f.dst)))
             || lost.some((f) => !byId.has(String(f.src)) || !byId.has(String(f.dst)))) && (
@@ -183,7 +237,9 @@ export default function BlastRadius({ blastRadius, topology }) {
 
       {affected.size > 0 && (
         <p className="small" style={{ marginTop: '1rem' }}>
-          <strong>Affected nodes:</strong> {[...affected].join(', ')}
+          <strong>Affected nodes ({affected.size}):</strong>{' '}
+          {truncateText([...affected].slice(0, 100).join(', '), 2000)}
+          {affected.size > 100 ? ` …and ${affected.size - 100} more` : ''}
         </p>
       )}
     </section>

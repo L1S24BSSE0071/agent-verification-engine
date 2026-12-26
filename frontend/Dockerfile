@@ -1,21 +1,25 @@
-# Build the SPA, then serve the static bundle with `vite preview`.
-# The preview server keeps the /api -> backend proxy from vite.config.js;
-# point it at the backend service with VITE_API_PROXY_TARGET at runtime
-# (vite reads the config when preview starts, so the env var is honoured).
+# syntax=docker/dockerfile:1
+# Build the SPA, then serve the static bundle with server.mjs
+# (dependency-free Node: security headers, immutable caching for
+# hashed /assets/*, /api proxy to VITE_API_PROXY_TARGET).
 FROM node:24-alpine AS build
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install --no-audit --no-fund
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
 FROM node:24-alpine
 WORKDIR /app
-ENV NODE_ENV=production
-# vite itself is a devDependency but is the static server here, so carry
-# the installed tree over from the build stage instead of reinstalling.
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/dist ./dist
-COPY package.json vite.config.js ./
+ENV NODE_ENV=production \
+    HOST=0.0.0.0
+# server.mjs defaults to 127.0.0.1; inside a container it must bind all
+# interfaces or the published port cannot reach it. Publish loopback-only
+# (-p 127.0.0.1:5173:5173) to keep it off the LAN.
+COPY --chown=node:node --from=build /app/dist ./dist
+COPY --chown=node:node package.json server.mjs ./
+USER node
 EXPOSE 5173
-CMD ["./node_modules/.bin/vite", "preview", "--host", "0.0.0.0", "--port", "5173"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
+    CMD node -e "fetch('http://127.0.0.1:5173/').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+CMD ["node", "server.mjs"]

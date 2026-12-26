@@ -415,7 +415,10 @@ def test_apply_cli_string_change():
 def test_apply_unknown_link_skipped_with_warning_in_verify():
     result = verify_network_change(line_topology(),
                                    {"add_links": [{"a": "app", "b": "ghost"}]}, [])
-    assert result["passed"] is True
+    # Fail closed: a change referencing an unknown node is invalid
+    # input (typo'd device/node must not silently pass).
+    assert result["passed"] is False
+    assert result["details"]["invalid_input"] is True
     assert any("ghost" in warning for warning in result["details"]["warnings"])
 
 

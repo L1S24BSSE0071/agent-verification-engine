@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { api, asArray } from '../api.js';
 import { useAsync } from '../hooks.js';
-import { fmtDate, pct, prettyJson, titleCase } from '../lib.js';
+import { fmtDate, fullJson, pct, prettyJson, titleCase } from '../lib.js';
 import {
-  EmptyState, ErrorBox, Loading, ScoreBar, StatCard, VerdictBadge,
+  CopyButton, EmptyState, ErrorBox, Loading, ScoreBar, StatCard, VerdictBadge,
 } from '../components/ui.jsx';
 
 // The contract fixes the endpoints (POST /benchmark/run,
@@ -12,7 +12,8 @@ import {
 // plausible key names, agreement as fraction or percent.
 function normaliseResults(data) {
   if (!data) return null;
-  const fixtures = asArray(data, 'fixtures', 'cases', 'results', 'entries');
+  const fixtures = asArray(data, 'fixtures', 'cases', 'results', 'entries')
+    .filter((f) => f && typeof f === 'object');
   const summary = (data && typeof data === 'object' && !Array.isArray(data)) ? data : {};
   const rows = fixtures.map((f, i) => {
     const expected = f.expected_verdict ?? f.expected ?? f.expect ?? null;
@@ -32,11 +33,17 @@ function normaliseResults(data) {
     };
   });
   const decided = rows.filter((r) => r.passed !== null && r.passed !== undefined);
-  const passedCount = summary.passed ?? summary.agreed ?? summary.correct
+  // Backend contract: {total, matched, agreement_percent (0-100),
+  // results, ran_at}. Older/alternate key names still tolerated.
+  const passedCount = summary.matched ?? summary.passed ?? summary.agreed ?? summary.correct
     ?? (decided.length ? decided.filter((r) => r.passed).length : null);
   const total = summary.total ?? summary.count ?? (rows.length || null);
-  let agreement = summary.agreement ?? summary.agreement_rate ?? summary.accuracy ?? null;
-  if (agreement === null && total && passedCount !== null) agreement = passedCount / total;
+  let agreement = summary.agreement_percent !== undefined && summary.agreement_percent !== null
+    ? Number(summary.agreement_percent) / 100
+    : summary.agreement ?? summary.agreement_rate ?? summary.accuracy ?? null;
+  if ((agreement === null || !Number.isFinite(agreement)) && total && passedCount !== null) {
+    agreement = passedCount / total;
+  }
   return {
     rows,
     total,
@@ -69,7 +76,8 @@ export default function Benchmark() {
       const result = await api.runBenchmark();
       // The run endpoint may return the results directly; otherwise refetch.
       if (result && (Array.isArray(result) || asArray(result, 'fixtures', 'cases', 'results').length
-        || result.agreement !== undefined || result.accuracy !== undefined)) {
+        || result.agreement_percent !== undefined || result.agreement !== undefined
+        || result.accuracy !== undefined)) {
         setData(result);
       } else {
         await reload();
@@ -98,9 +106,26 @@ export default function Benchmark() {
             A verifier that cannot pass its own benchmark should not judge anyone.
           </p>
         </div>
-        <button type="button" className="btn btn-primary" disabled={running} onClick={run}>
-          {running ? 'Running fixtures…' : hasResults ? 'Run benchmark again' : 'Run benchmark'}
-        </button>
+        <span className="btn-row">
+          {hasResults && (
+            <CopyButton className="btn btn-ghost"
+              text={`Benchmark agreement ${pct(results.agreement, 1)} (${results.passedCount ?? '—'}/${results.total ?? '—'} fixtures) — Agent Verification Engine`}
+              ariaLabel="Copy one-line benchmark summary">
+              Copy summary
+            </CopyButton>
+          )}
+          {hasResults && (
+            <CopyButton className="btn btn-ghost"
+              text={fullJson(results.raw)}
+              ariaLabel="Copy benchmark results JSON">
+              Copy results JSON
+            </CopyButton>
+          )}
+          <button type="button" className="btn btn-primary" disabled={running} onClick={run}
+            aria-label={hasResults ? 'Run benchmark again' : 'Run benchmark'}>
+            {running ? 'Running fixtures…' : hasResults ? 'Run benchmark again' : 'Run benchmark'}
+          </button>
+        </span>
       </div>
 
       <ErrorBox error={runError} title="Benchmark run failed" />
@@ -108,7 +133,14 @@ export default function Benchmark() {
         <div className="alert alert-success" role="status">Benchmark finished — results below.</div>
       )}
       {loading && !data && <Loading label="Loading benchmark results…" />}
-      <ErrorBox error={error} onRetry={reload} title="Could not load benchmark results" />
+      {error && data ? (
+        <div className="alert alert-warn" role="alert">
+          Refresh failed ({error.message}). Showing the last loaded results.
+          <button type="button" className="btn btn-small btn-ghost" onClick={reload}>Retry</button>
+        </div>
+      ) : (
+        <ErrorBox error={error} onRetry={reload} title="Could not load benchmark results" />
+      )}
 
       {!loading && !error && !hasResults && (
         <EmptyState
@@ -133,13 +165,16 @@ export default function Benchmark() {
                 ? `${results.passedCount} / ${results.total}` : '—'}
               hint="expected verdict reproduced" />
             <StatCard label="Fixtures" value={results.total ?? results.rows.length}
-              hint={results.ranAt ? `last run ${fmtDate(results.ranAt)}` : 'in the offline suite'} />
+              hint="in the offline suite" />
+            <StatCard label="Last run" value={results.ranAt ? fmtDate(results.ranAt) : '—'}
+              hint={results.ranAt ? 'agreement above is from this run' : 'timestamp not reported'} />
           </div>
 
           {results.rows.length > 0 ? (
             <section className="card" aria-labelledby="fixtures-h">
               <h2 id="fixtures-h">Fixtures</h2>
-              <div className="table-wrap">
+              <div className="table-wrap" tabIndex={0} role="region"
+                aria-label="Benchmark fixtures table (scrollable)">
                 <table>
                   <thead>
                     <tr>
@@ -159,9 +194,9 @@ export default function Benchmark() {
                               : <span className="badge badge-fail">✕ disagree</span>}
                         </td>
                         <td>
-                          <strong>{row.name}</strong>
+                          <strong><bdi>{row.name}</bdi></strong>
                           {row.claimType && <div><span className="badge badge-kind">{titleCase(row.claimType)}</span></div>}
-                          {row.description && <div className="muted small">{row.description}</div>}
+                          {row.description && <div className="muted small"><bdi>{row.description}</bdi></div>}
                         </td>
                         <td>{row.expected ? <VerdictBadge verdict={row.expected} /> : <span className="muted">—</span>}</td>
                         <td>{row.actual ? <VerdictBadge verdict={row.actual} /> : <span className="muted">—</span>}</td>
@@ -170,7 +205,8 @@ export default function Benchmark() {
                         <td>
                           <details className="evidence">
                             <summary>Raw</summary>
-                            <pre className="code-block">{prettyJson(row.raw)}</pre>
+                            <pre className="code-block" tabIndex={0} role="region"
+                              aria-label={`Raw result JSON for fixture ${row.name} (scrollable)`}>{prettyJson(row.raw)}</pre>
                           </details>
                         </td>
                       </tr>
@@ -183,7 +219,8 @@ export default function Benchmark() {
             <section className="card" aria-labelledby="benchmark-raw-h">
               <h2 id="benchmark-raw-h">Results</h2>
               <p className="muted small">The backend returned a summary without per-fixture rows:</p>
-              <pre className="code-block">{prettyJson(results.raw)}</pre>
+              <pre className="code-block" tabIndex={0} role="region"
+                aria-label="Benchmark results JSON (scrollable)">{prettyJson(results.raw)}</pre>
             </section>
           )}
         </>

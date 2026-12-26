@@ -25,12 +25,32 @@ REQUIRED_WEIGHT = 2.0
 OPTIONAL_WEIGHT = 1.0
 
 
+def _details(check: Any) -> dict[str, Any]:
+    """Details dict of a check, or {} when missing/not a dict (stored or
+    imported checks are untrusted; a non-dict details must not crash
+    the verdict)."""
+    if isinstance(check, dict) and isinstance(check.get("details"), dict):
+        return check["details"]
+    return {}
+
+
+def _normalise_checks(checks: Any) -> list[dict[str, Any]]:
+    """Coerce untrusted input to a list of check dicts. A non-dict entry
+    becomes a required inconclusive check (fail closed), never a crash
+    and never silently dropped."""
+    if not isinstance(checks, (list, tuple)):
+        return []
+    return [c if isinstance(c, dict) else
+            {"passed": False, "required": True,
+             "details": {"inconclusive": True}} for c in checks]
+
+
 def is_inconclusive(check: dict[str, Any]) -> bool:
-    details = check.get("details") or {}
-    return bool(details.get("inconclusive"))
+    return bool(_details(check).get("inconclusive"))
 
 
 def compute_score(checks: list[dict[str, Any]]) -> float:
+    checks = _normalise_checks(checks)
     runnable = [c for c in checks if not is_inconclusive(c)]
     if not runnable:
         return 0.0
@@ -45,6 +65,7 @@ def compute_score(checks: list[dict[str, Any]]) -> float:
 
 def decide_verdict(checks: list[dict[str, Any]]) -> tuple[str, float, str]:
     """Return (verdict, score, human-readable reason)."""
+    checks = _normalise_checks(checks)
     if not checks:
         return "inconclusive", 0.0, "claim has no criteria to check"
     runnable = [c for c in checks if not is_inconclusive(c)]
@@ -59,6 +80,12 @@ def decide_verdict(checks: list[dict[str, Any]]) -> tuple[str, float, str]:
     ]
     any_pass = any(c.get("passed") for c in runnable)
 
+    if required_inconclusive and not required_failed:
+        return (
+            "inconclusive",
+            score,
+            "a required check could not run, so the claim cannot be confirmed",
+        )
     if not required_failed and required:
         if required_inconclusive:
             return (
@@ -69,6 +96,9 @@ def decide_verdict(checks: list[dict[str, Any]]) -> tuple[str, float, str]:
         return "verified", score, "all required checks passed"
     if not required:
         if all(c.get("passed") for c in runnable):
+            if any(is_inconclusive(c) for c in checks):
+                return ("inconclusive", score,
+                        "some checks could not run, so the claim cannot be confirmed")
             return "verified", score, "all checks passed"
         if score < 0.5:
             return "refuted", score, "most checks failed"
@@ -79,7 +109,7 @@ def decide_verdict(checks: list[dict[str, Any]]) -> tuple[str, float, str]:
     contradiction_failed = [
         c
         for c in required_failed
-        if c.get("contradiction") or (c.get("details") or {}).get("contradiction")
+        if c.get("contradiction") or _details(c).get("contradiction")
     ]
     if contradiction_failed:
         kinds = ", ".join(sorted({str(c.get("kind")) for c in contradiction_failed}))
